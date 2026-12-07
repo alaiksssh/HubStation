@@ -49,6 +49,7 @@ const getJson = async (url) => {
 function statusOf(tool) {
   if (tool.linked) return { text: t('switch.ready'), kind: 'ok' };
   if (tool.running) return { text: t('switch.update'), kind: 'warn' };
+  if (tool.startable) return { text: t('switch.startable'), kind: '' };
   return { text: t('switch.stopped'), kind: '' };
 }
 

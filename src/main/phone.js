@@ -355,11 +355,14 @@ class Phone {
 
   /**
    * A request of a tool's phone page, sent on to the tool with its key and the phone's id. The tool
-   * sees the phone as `x-hub-device`, to keep a PIN lock per phone.
+   * sees the phone as `x-hub-device`, to keep a PIN lock per phone. A stopped tool is started in the
+   * background first (tools.serve), and the request waits for it.
    */
-  relay(req, res, device, id, rest) {
+  async relay(req, res, device, id, rest) {
     const wantsPage = (req.method === 'GET' || req.method === 'HEAD') && /text\/html/.test(String(req.headers.accept || ''));
-    const link = this.tools.link(id);
+    const link = this.tools.link(id) || await this.tools.serve(id);
+    // The phone left while the tool was starting.
+    if (res.destroyed) return undefined;
     if (!link) {
       if (wantsPage) return this.redirect(res, `/?open=${encodeURIComponent(id)}`);
       return this.json(res, 503, { error: this.t('tool.notRunning') });

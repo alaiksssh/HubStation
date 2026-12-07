@@ -24,6 +24,7 @@ export async function launchAndOpen(tool, getState) {
 
 function toolStatus(tool) {
   if (!tool.installed) return h('span', { class: 'pill off' }, t('tool.missing'));
+  if (tool.background) return h('span', { class: 'pill ok' }, h('i', { class: 'dot' }), t('tool.background'));
   return h('span', { class: `pill ${tool.running ? 'ok' : ''}` }, h('i', { class: 'dot' }), t(tool.running ? 'tool.running' : 'tool.stopped'));
 }
 
@@ -31,6 +32,8 @@ function toolStatus(tool) {
 function phoneLine(tool) {
   if (!tool.phone) return h('small', { class: 'tool-note' }, icon('desktop'), t('tool.pcOnly'));
   if (tool.linked) return h('small', { class: 'tool-note ok' }, icon('phone'), t('tool.phoneReady'));
+  // Stopped: its page starts it in the background, without a window on the PC.
+  if (tool.startable) return h('small', { class: 'tool-note ok' }, icon('phone'), t('tool.startsAlone'));
   if (tool.running) return h('small', { class: 'tool-note warn' }, icon('info'), t('tool.needsUpdate', { name: tool.name }));
   return null;
 }
@@ -61,6 +64,10 @@ function toolTile(tool, getState) {
   ];
   const props = { class: `tool ${tool.installed ? 'open' : 'missing'}`, 'data-tool': tool.id, title: tool.installed ? t('tool.open') : null };
   if (!onPc && tool.phone && tool.linked) return h('a', { ...props, href: `/t/${tool.id}/` }, inside);
+  // HubStation starts it while the page loads, which takes a few seconds.
+  if (!onPc && tool.startable) {
+    return h('a', { ...props, href: `/t/${tool.id}/`, onClick: () => toast(t('tool.waking', { name: tool.name })) }, inside);
+  }
   if (!tool.installed) return h('article', props, inside);
   return h('article', {
     ...props,

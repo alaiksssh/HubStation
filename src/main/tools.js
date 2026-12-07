@@ -5,6 +5,11 @@
 // runs: its local port and a key. HubStation alone sends phones there (phone.js), adding the key, so
 // the tool's server listens on 127.0.0.1 only and needs no pairing of its own. A link whose program
 // stopped (it crashed, or the PC restarted) is ignored.
+//
+// A phone page asked while its tool is stopped starts that tool in the background (`--hub-serve`):
+// no window, only its phone server, and it quits by itself once no page has asked it anything for a
+// while. So only HubStation needs to stay open on the PC. A tool started that way opens its window
+// as usual when the user starts it on the PC.
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
@@ -36,6 +41,8 @@ const TOOLS = [
 ];
 
 const LINK_ID = /^[a-z][a-z0-9-]{1,30}$/;
+/** How long a phone page waits for a tool started in the background: GearScope goes through its admin task. */
+const SERVE_WAIT = 30e3;
 const KEY = /^[A-Za-z0-9_-]{32,128}$/;
 
 /** Whether a process with this id runs. */
@@ -65,15 +72,17 @@ function runningNames() {
 }
 
 class Tools {
-  constructor({ linksDir, t = (key) => key, running = runningNames, launch = null, exists = fs.existsSync, now = Date.now }) {
-    Object.assign(this, { linksDir, t, running, exists, now });
-    this.launchProgram = launch || ((exe) => {
-      const child = spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false });
+  constructor({ linksDir, t = (key) => key, running = runningNames, launch = null, exists = fs.existsSync, now = Date.now, wait = SERVE_WAIT }) {
+    Object.assign(this, { linksDir, t, running, exists, now, wait });
+    this.launchProgram = launch || ((exe, args = []) => {
+      const child = spawn(exe, args, { detached: true, stdio: 'ignore', windowsHide: false });
       child.on('error', (error) => console.error(`Cannot start ${exe}:`, error.message));
       child.unref();
     });
     this.names = new Set();
     this.checked = 0;
+    // The background starts under way, by tool: phone pages asking at the same time wait for one start.
+    this.starting = new Map();
     fs.mkdirSync(linksDir, { recursive: true });
   }
 
@@ -113,6 +122,11 @@ class Tools {
     this.names = await this.running();
   }
 
+  /** Whether the program of a tool runs, link or not (the last list of programs read). */
+  runs(tool) {
+    return [tool.process, ...(tool.oldProcesses || [])].some((name) => this.names.has(name.toLowerCase()));
+  }
+
   /** What the pages show of each tool. */
   async list() {
     await this.refresh();
@@ -123,10 +137,15 @@ class Tools {
         id: tool.id,
         name: tool.name,
         installed: Boolean(exe),
-        running: Boolean(link) || [tool.process, ...(tool.oldProcesses || [])].some((name) => this.names.has(name.toLowerCase())),
+        running: Boolean(link) || this.runs(tool),
         phone: tool.phone,
         // The phone page answers only while the tool runs a version that writes its link.
         linked: Boolean(link),
+        // Started for a phone page, without a window: it will quit by itself.
+        background: Boolean(link?.background),
+        // Stopped, but its phone page starts it when asked. One that runs without a link is an old
+        // version: started again, it would only bring its window up on the PC.
+        startable: Boolean(tool.phone && exe && !link && !this.runs(tool)),
         version: link?.version || '',
         // The icons of the tools are copies of their own, kept in ui/tools/.
         icon: `/ui/tools/${tool.id}.png`,
@@ -148,6 +167,37 @@ class Tools {
     this.launchProgram(exe);
     this.checked = 0;
     return true;
+  }
+
+  /**
+   * The link of a tool, starting it in the background first when it is stopped. Null when the tool is
+   * not installed, runs without a link (an old version), or did not answer in time (an old version
+   * that does not know `--hub-serve` opens its window instead and writes no link).
+   */
+  serve(id) {
+    const now = this.link(id);
+    if (now) return Promise.resolve(now);
+    const tool = TOOLS.find((item) => item.id === id);
+    if (!tool?.phone) return Promise.resolve(null);
+    if (this.starting.has(id)) return this.starting.get(id);
+    const exe = this.exeOf(tool);
+    if (!exe) return Promise.resolve(null);
+    const started = (async () => {
+      this.checked = 0;
+      await this.refresh();
+      if (this.runs(tool)) return null;
+      this.launchProgram(exe, ['--hub-serve']);
+      this.checked = 0;
+      const end = Date.now() + this.wait;
+      while (Date.now() < end) {
+        await new Promise((resolve) => { setTimeout(resolve, 250); });
+        const link = this.link(id);
+        if (link) return link;
+      }
+      return null;
+    })().finally(() => this.starting.delete(id));
+    this.starting.set(id, started);
+    return started;
   }
 }
 

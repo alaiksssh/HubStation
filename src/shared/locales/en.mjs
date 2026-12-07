@@ -21,6 +21,9 @@ export default {
   'tool.gearscope.text': 'Watches the PC and its devices.',
   'tool.running': 'Running',
   'tool.stopped': 'Stopped',
+  'tool.background': 'In the background',
+  'tool.startsAlone': 'Phone page ready: starts in the background',
+  'tool.waking': 'Starting {name} in the background…',
   'tool.missing': 'Not installed',
   'tool.open': 'Open',
   'tool.launch': 'Start on the PC',
@@ -41,6 +44,7 @@ export default {
   'switch.ready': 'Ready',
   'switch.update': 'Needs an update',
   'switch.stopped': 'Stopped on the PC',
+  'switch.startable': 'Starts when opened',
 
   'network.title': 'Network',
   'network.scan': 'Scan',

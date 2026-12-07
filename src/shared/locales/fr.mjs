@@ -21,6 +21,9 @@ export default {
   'tool.gearscope.text': 'Surveillance du PC et des périphériques.',
   'tool.running': 'Lancé',
   'tool.stopped': 'Arrêté',
+  'tool.background': 'En arrière-plan',
+  'tool.startsAlone': 'Page téléphone prête : démarre en arrière-plan',
+  'tool.waking': 'Démarrage de {name} en arrière-plan…',
   'tool.missing': 'Non installé',
   'tool.open': 'Ouvrir',
   'tool.launch': 'Lancer sur le PC',
@@ -41,6 +44,7 @@ export default {
   'switch.ready': 'Prêt',
   'switch.update': 'À mettre à jour',
   'switch.stopped': 'Arrêté sur le PC',
+  'switch.startable': 'Démarre à l’ouverture',
 
   'network.title': 'Réseau',
   'network.scan': 'Scanner',

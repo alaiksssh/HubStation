@@ -55,6 +55,38 @@ test('tools: a link counts only while its program runs and with a valid key', as
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('tools: a stopped tool is started once in the background, and its link awaited', async () => {
+  const dir = tempDir();
+  const started = [];
+  const tools = new Tools({
+    linksDir: dir,
+    running: async () => new Set(),
+    exists: (file) => /mediashelf/i.test(file),
+    wait: 3000,
+    launch: (exe, args) => {
+      started.push([exe, args]);
+      setTimeout(() => fs.writeFileSync(path.join(dir, 'filedeck.json'), JSON.stringify({ id: 'filedeck', port: 5000, key: KEY, pid: process.pid, background: true })), 400);
+    },
+  });
+  assert.equal((await tools.list())[1].startable, true);
+  const [first, second] = await Promise.all([tools.serve('filedeck'), tools.serve('filedeck')]);
+  assert.equal(first.port, 5000);
+  assert.equal(second, first);
+  assert.equal(started.length, 1);
+  assert.match(started[0][0], /FileDeck.exe$/);
+  assert.deepEqual(started[0][1], ['--hub-serve']);
+  const list = await tools.list();
+  assert.deepEqual([list[1].linked, list[1].background, list[1].startable], [true, true, false]);
+  // Not installed: nothing started, no wait.
+  assert.equal(await tools.serve('clipshelf'), null);
+  assert.equal(started.length, 1);
+  // Started but never linked (an old version): null once the wait is over.
+  fs.rmSync(path.join(dir, 'filedeck.json'));
+  const slow = new Tools({ linksDir: dir, running: async () => new Set(), exists: (file) => /mediashelf/i.test(file), wait: 600, launch: () => {} });
+  assert.equal(await slow.serve('filedeck'), null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 /** A phone server on 127.0.0.1 with a fake tool behind it. */
 async function setup() {
   const dir = tempDir();
@@ -75,7 +107,8 @@ async function setup() {
   const calls = [];
   const phone = new Phone({
     settings,
-    tools: new Tools({ linksDir: dir, running: async () => new Set() }),
+    // No program of this PC is ever started by the tests.
+    tools: new Tools({ linksDir: dir, running: async () => new Set(), exists: () => false }),
     t: (key) => key,
     hello: () => ({ language: 'fr', theme: 'grey', accent: 'cyan' }),
     state: async () => ({ tools: [] }),

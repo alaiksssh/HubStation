@@ -55,7 +55,9 @@ const tools = new Tools({
   linksDir,
   t,
   // A check run writes down the programs it would start instead of starting them.
-  launch: process.env.HUBSTATION_LAUNCH_LOG ? (exe) => fs.appendFileSync(process.env.HUBSTATION_LAUNCH_LOG, `${exe}\n`) : null,
+  launch: process.env.HUBSTATION_LAUNCH_LOG ? (exe, args = []) => fs.appendFileSync(process.env.HUBSTATION_LAUNCH_LOG, `${[exe, ...args].join(' ')}\n`) : null,
+  // It also sees none of the user's programs running: only the links of its own folder count.
+  ...(process.env.HUBSTATION_LAUNCH_LOG ? { running: async () => new Set() } : {}),
 });
 
 const network = new Network({
