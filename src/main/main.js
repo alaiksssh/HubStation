@@ -1,0 +1,349 @@
+// HubStation: the hub of the user's tools. It lives in the notification area, opens the tools on the
+// PC, watches the home network, and is the one door of the phone (phone.js): one pairing, then every
+// tool's phone page goes through it.
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, protocol, net, nativeTheme, nativeImage, shell } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const { pathToFileURL } = require('node:url');
+const { Store } = require('./store');
+const { Log } = require('./log');
+const i18n = require('./i18n');
+const { Tools } = require('./tools');
+const { Network } = require('./network');
+const { Phone } = require('./phone');
+const { resolveTheme, themeColors } = require('../shared/themes.mjs');
+
+const SRC = path.join(__dirname, '..');
+// HUBSTATION_DATA gives a check run its own data, away from the user's.
+const dataDir = process.env.HUBSTATION_DATA || path.join(app.getPath('appData'), 'HubStation');
+app.setPath('userData', dataDir);
+// The tools write their link here (tools.js); a check run gives its own folder to both sides.
+const linksDir = process.env.HUBSTATION_LINKS || path.join(dataDir, 'links');
+
+const log = new Log(path.join(dataDir, 'logs'));
+log.captureConsole();
+log.captureCrashes();
+
+const quiet = process.argv.includes('--hidden');
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => showWindow());
+}
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'hub', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+
+const settings = new Store(path.join(dataDir, 'settings.json'), {
+  language: '', theme: 'auto', accent: 'cyan', notifyNew: true, closeToTray: true, startWithWindows: null, trayHint: false,
+}, { backups: 7 });
+const netStore = new Store(path.join(dataDir, 'network.json'), {}, { backups: 7 });
+
+let win = null;
+let tray = null;
+let quitting = false;
+let pageTab = '';
+
+/** The language of the settings, else Windows' own when it is one of the app's. */
+function setLanguage() {
+  const wanted = settings.data.language || (app.getLocale().startsWith('fr') ? 'fr' : 'en');
+  i18n.setLanguage(wanted);
+}
+setLanguage();
+const { t } = i18n;
+
+const tools = new Tools({
+  linksDir,
+  t,
+  // A check run writes down the programs it would start instead of starting them.
+  launch: process.env.HUBSTATION_LAUNCH_LOG ? (exe) => fs.appendFileSync(process.env.HUBSTATION_LAUNCH_LOG, `${exe}\n`) : null,
+});
+
+const network = new Network({
+  store: netStore,
+  t,
+  onChange: () => changed(),
+  onNew: (devices) => {
+    if (!settings.data.notifyNew || !Notification.isSupported()) return;
+    const names = devices.map((device) => device.label || device.names[0] || device.vendor || device.ip);
+    const note = new Notification({
+      title: t('notify.newTitle', { count: devices.length }),
+      body: names.slice(0, 4).join(', '),
+      icon: path.join(SRC, 'ui', 'icon.png'),
+    });
+    note.on('click', () => showWindow('network'));
+    note.show();
+  },
+});
+
+/** Everything the pages show. The phone gets less: see phoneState. */
+async function hubState() {
+  const { base: theme, accent } = resolveTheme(settings.data.theme, settings.data.accent);
+  return {
+    version: app.getVersion(),
+    language: i18n.language(),
+    theme,
+    accent,
+    tools: await tools.list(),
+    network: network.view(),
+  };
+}
+
+const phone = new Phone({
+  settings,
+  tools,
+  t,
+  hello: () => {
+    const { base: theme, accent } = resolveTheme(settings.data.theme, settings.data.accent);
+    return { language: i18n.language(), theme, accent };
+  },
+  state: hubState,
+  actions: null, // Set below: the actions use the phone too.
+  onChange: () => changed(),
+});
+
+/** What the user may do, from the PC page and, for some, from a phone (phone.js PHONE_ACTIONS). */
+const actions = {
+  scan: () => network.scan().then(() => network.view()),
+  renameDevice: ({ key, label }) => network.rename(String(key), label),
+  markKnown: ({ keys }) => network.markKnown(keys === 'all' ? 'all' : [].concat(keys).map(String)),
+  forgetDevice: ({ key }) => network.forget(String(key)),
+  wake: ({ key }) => network.wake(String(key)),
+  refreshTailscale: () => network.refreshTailscale(),
+  launchTool: ({ id }) => tools.launch(String(id)),
+  // From here on, the PC only.
+  phoneOn: ({ on }) => phone.setOn(Boolean(on)),
+  newCode: () => {
+    phone.newCode();
+    changed();
+  },
+  forgetPhone: ({ id }) => phone.forget(String(id)),
+  renamePhone: ({ id, name }) => phone.rename(String(id), name),
+  setAuto: ({ minutes }) => network.setAuto(minutes, { firstIn: null }),
+  setSettings: (patch) => applySettings(patch || {}),
+  openDevicePage: ({ key }) => {
+    const { ip } = network.device(String(key));
+    if (!ip) throw new Error(t('network.noAddress'));
+    return shell.openExternal(`http://${ip}/`);
+  },
+  openExternal: ({ url }) => {
+    if (!/^https?:\/\//.test(String(url))) throw new Error(t('main.denied'));
+    return shell.openExternal(String(url));
+  },
+  qr: async ({ text }) => require('qrcode').toDataURL(String(text), { margin: 1, width: 360, errorCorrectionLevel: 'M' }),
+  quit: () => {
+    quitting = true;
+    app.quit();
+  },
+};
+phone.actions = actions;
+
+/** Settings the PC page changes. Only known keys, each checked. */
+function applySettings(patch) {
+  const data = settings.data;
+  if (typeof patch.language === 'string' && ['', 'en', 'fr'].includes(patch.language)) {
+    data.language = patch.language;
+    setLanguage();
+    updateTray();
+  }
+  if (typeof patch.theme === 'string' || typeof patch.accent === 'string') {
+    const chosen = resolveTheme(patch.theme ?? data.theme, patch.accent ?? data.accent);
+    data.theme = chosen.base;
+    data.accent = chosen.accent;
+    applyNativeTheme();
+  }
+  for (const key of ['notifyNew', 'closeToTray']) if (typeof patch[key] === 'boolean') data[key] = patch[key];
+  if (typeof patch.startWithWindows === 'boolean') {
+    data.startWithWindows = patch.startWithWindows;
+    applyLoginItem();
+  }
+  settings.save();
+  changed();
+}
+
+/** Starting with Windows, hidden: the phone finds HubStation without anyone opening it. */
+function applyLoginItem() {
+  // A run from the sources or a check must never register itself.
+  if (!app.isPackaged || process.env.HUBSTATION_DATA) return;
+  app.setLoginItemSettings({ openAtLogin: Boolean(settings.data.startWithWindows), args: ['--hidden'] });
+}
+
+function applyNativeTheme() {
+  const { theme } = settings.data;
+  nativeTheme.themeSource = theme === 'auto' ? 'system' : theme === 'light' ? 'light' : 'dark';
+  paintBar();
+}
+
+// The window has no bar of Windows: the page draws its own (name and version), and Electron draws the
+// minimize, maximize and close buttons over it, in the colours of the theme, as in FileDeck.
+const BAR_HEIGHT = 46;
+function barColors() {
+  const { colors } = themeColors(settings.data.theme, settings.data.accent, { dark: nativeTheme.shouldUseDarkColors });
+  return { color: colors.bg, symbolColor: colors.text };
+}
+
+/** The colours of the theme on the window's buttons, after a change of theme. */
+function paintBar() {
+  if (!win || win.isDestroyed()) return;
+  const { color, symbolColor } = barColors();
+  win.setBackgroundColor(color);
+  win.setTitleBarOverlay({ color, symbolColor, height: BAR_HEIGHT });
+}
+
+let changeTimer = null;
+/** Something changed: the PC page and the phones read the state again, once for many changes. */
+function changed() {
+  phone.changed();
+  if (changeTimer) return;
+  changeTimer = setTimeout(() => {
+    changeTimer = null;
+    if (win && !win.isDestroyed()) win.webContents.send('changed');
+  }, 150);
+}
+
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    try {
+      return { value: await fn(...args) };
+    } catch (error) {
+      return { error: error.message || String(error) };
+    }
+  });
+}
+
+handle('state', async () => ({
+  ...(await hubState()),
+  phone: phone.view(),
+  settings: {
+    language: settings.data.language,
+    notifyNew: settings.data.notifyNew,
+    closeToTray: settings.data.closeToTray,
+    startWithWindows: Boolean(settings.data.startWithWindows),
+    packaged: app.isPackaged,
+  },
+  tab: pageTab,
+}));
+handle('call', async (name, body) => {
+  if (!Object.hasOwn(actions, name)) throw new Error(t('main.denied'));
+  return actions[name](body || {});
+});
+ipcMain.on('pageError', (event, message) => console.error('Page error:', message));
+
+function showWindow(tab = '') {
+  if (tab) pageTab = tab;
+  if (!win || win.isDestroyed()) createWindow();
+  else {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    if (tab) win.webContents.send('showTab', tab);
+  }
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1080,
+    height: 720,
+    minWidth: 720,
+    minHeight: 480,
+    show: false,
+    title: 'HubStation',
+    icon: path.join(SRC, 'ui', 'icon.png'),
+    autoHideMenuBar: true,
+    backgroundColor: barColors().color,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { ...barColors(), height: BAR_HEIGHT },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+    },
+  });
+  win.removeMenu();
+  win.once('ready-to-show', () => {
+    if (!process.env.HUBSTATION_OFFSCREEN) win.show();
+  });
+  win.on('close', (event) => {
+    if (quitting || !settings.data.closeToTray) return;
+    event.preventDefault();
+    win.hide();
+    if (!settings.data.trayHint && Notification.isSupported()) {
+      settings.data.trayHint = true;
+      settings.save();
+      new Notification({ title: 'HubStation', body: t('notify.trayHint'), icon: path.join(SRC, 'ui', 'icon.png') }).show();
+    }
+  });
+  win.on('closed', () => {
+    win = null;
+  });
+  // Links to the outside open in the browser, never in the app.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('hub://app/')) event.preventDefault();
+  });
+  win.webContents.on('render-process-gone', (event, details) => console.error('Page gone:', details.reason));
+  win.loadURL('hub://app/ui/index.html');
+}
+
+function updateTray() {
+  if (!tray) return;
+  tray.setToolTip('HubStation');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: t('tray.open'), click: () => showWindow() },
+    { label: t('tray.scan'), click: () => network.scan() },
+    { type: 'separator' },
+    { label: t('tray.quit'), click: () => actions.quit() },
+  ]));
+}
+
+app.whenReady().then(async () => {
+  console.log('Start');
+  log.write('INFO', `Start ${app.getVersion()}`);
+  protocol.handle('hub', (request) => {
+    const url = new URL(request.url);
+    const file = path.normalize(path.join(SRC, decodeURIComponent(url.pathname)));
+    if (!file.startsWith(SRC + path.sep) || file.startsWith(path.join(SRC, 'main'))) return new Response('Not found', { status: 404 });
+    return net.fetch(pathToFileURL(file).toString());
+  });
+  // The first start of the installed app turns on the start with Windows; the user may turn it off.
+  if (settings.data.startWithWindows === null) {
+    settings.data.startWithWindows = app.isPackaged && !process.env.HUBSTATION_DATA;
+    settings.save();
+  }
+  applyLoginItem();
+  applyNativeTheme();
+  nativeTheme.on('updated', () => {
+    paintBar();
+    changed();
+  });
+  tray = new Tray(nativeImage.createFromPath(path.join(SRC, 'ui', 'icon.png')).resize({ width: 16, height: 16 }));
+  tray.on('click', () => showWindow());
+  updateTray();
+  if (!quiet) createWindow();
+  await phone.start();
+  // Tailscale is read at once (a local command), so its block is right before the first scan.
+  network.refreshTailscale();
+  // HUBSTATION_SCAN=off: a check scans only when it asks.
+  network.setAuto(netStore.data.autoMinutes ?? 5, { firstIn: process.env.HUBSTATION_SCAN === 'off' ? null : 4000 });
+  // A tool that starts or stops changes the tiles: its link file comes or goes.
+  try {
+    fs.watch(linksDir, () => changed());
+  } catch (error) {
+    console.error('Cannot watch the links:', error.message);
+  }
+});
+
+app.on('window-all-closed', () => {
+  // HubStation stays in the notification area: the phone still needs it.
+});
+
+app.on('before-quit', () => {
+  quitting = true;
+  network.stop();
+  settings.flush();
+  netStore.flush();
+  phone.stop();
+  log.write('INFO', 'Quit');
+});

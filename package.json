@@ -1,0 +1,52 @@
+{
+  "name": "hubstation",
+  "productName": "HubStation",
+  "version": "1.2.0",
+  "private": true,
+  "description": "Hub of the user's tools, reachable from the phone, with a view of the home network",
+  "author": "HubStation",
+  "license": "UNLICENSED",
+  "main": "src/main/main.js",
+  "devDependencies": {
+    "@phosphor-icons/core": "^2.1.1",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.65.1"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.*",
+    "dist": "electron-builder --win nsis --publish never"
+  },
+  "build": {
+    "appId": "local.hubstation.app",
+    "productName": "HubStation",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**",
+      "package.json"
+    ],
+    "electronLanguages": [
+      "fr",
+      "en-US"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "runAfterFinish": false,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "HubStation-Setup-${version}.exe",
+      "shortcutName": "HubStation"
+    }
+  }
+}

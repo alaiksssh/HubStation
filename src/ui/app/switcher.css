@@ -1,0 +1,68 @@
+/* The tool switcher that HubStation adds to the phone page of every tool (switcher.js). Its colours
+   are those the tool's page set; the values after the commas only show if a page sets none. */
+.hub-switch-tab {
+  position: fixed;
+  top: 58%;
+  left: 0;
+  z-index: 25;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 66px;
+  padding: 0;
+  border: 1px solid var(--border, #ffffff1a);
+  border-left: 0;
+  border-radius: 0 12px 12px 0;
+  background: var(--surface-alt, #28282c);
+  color: var(--accent, #22d3ee);
+  opacity: .85;
+  box-shadow: 0 4px 16px #0006;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+/* A wider place to tap than the tab looks. */
+.hub-switch-tab::before { content: ''; position: absolute; inset: -12px -14px -12px 0; }
+.hub-switch-tab .hub-switch-icon { width: 18px; height: 18px; }
+
+/* Out of the way while the tool shows a video, a sheet or its own drawer. */
+body.viewing .hub-switch-tab, body.selecting .hub-switch-tab,
+body:has(.sheet-layer, .drawer-layer) .hub-switch-tab { display: none; }
+
+.hub-switch-layer { position: fixed; inset: 0; z-index: 40; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.hub-switch-dim { position: absolute; inset: 0; background: #00000080; opacity: 0; transition: opacity .18s; }
+.hub-switch-panel {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(300px, 82%);
+  overflow-y: auto;
+  padding: calc(10px + env(safe-area-inset-top)) 8px calc(14px + env(safe-area-inset-bottom));
+  background: var(--surface, #1e1e21);
+  color: var(--text, #ececee);
+  transform: translateX(-100%);
+  transition: transform .2s ease-out;
+}
+.hub-switch-layer.open .hub-switch-dim { opacity: 1; }
+.hub-switch-layer.open .hub-switch-panel { transform: none; }
+.hub-switch-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 4px 10px 12px; font-size: 17px; }
+.hub-switch-close { display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 12px; background: transparent; color: inherit; }
+.hub-switch-icon { width: 22px; height: 22px; flex: none; }
+.hub-switch-tool {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  color: inherit;
+  text-decoration: none;
+}
+.hub-switch-tool:active { background: var(--hover, #ffffff12); }
+.hub-switch-tool.current { background: var(--hover, #ffffff12); }
+.hub-switch-tool.current .hub-switch-name { color: var(--accent, #22d3ee); font-weight: 600; }
+.hub-switch-tool img { width: 38px; height: 38px; flex: none; border-radius: 10px; }
+.hub-switch-name { display: flex; flex-direction: column; min-width: 0; }
+.hub-switch-name small { color: var(--dim, #9a9aa3); font-size: 12.5px; font-weight: 400; }
+.hub-switch-name small.ok { color: var(--ok, #4ade80); }
+.hub-switch-name small.warn { color: var(--warn, #fbbf24); }

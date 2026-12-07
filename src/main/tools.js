@@ -1,0 +1,154 @@
+// The tools HubStation opens: where each is installed, whether it runs, and whether its phone page
+// can be reached through HubStation.
+//
+// A tool with a phone page writes a "link" file into the `links` folder of HubStation's data while it
+// runs: its local port and a key. HubStation alone sends phones there (phone.js), adding the key, so
+// the tool's server listens on 127.0.0.1 only and needs no pairing of its own. A link whose program
+// stopped (it crashed, or the PC restarted) is ignored.
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFile, spawn } = require('node:child_process');
+
+const local = process.env.LOCALAPPDATA || '';
+const programs = process.env.ProgramFiles || 'C:\\Program Files';
+
+/** The known tools, in the order of the pages. `exe` lists the places an install may be. */
+const TOOLS = [
+  {
+    id: 'clipshelf', name: 'ClipShelf', process: 'ClipShelf.exe', phone: true,
+    exe: [path.join(local, 'Programs', 'clipshelf', 'ClipShelf.exe')],
+  },
+  {
+    id: 'filedeck', name: 'FileDeck', process: 'FileDeck.exe', phone: true,
+    // FileDeck was MediaDeck up to 1.5.1, and MediaShelf before: an install not updated yet keeps the
+    // old program and writes its link under the old id. The installer kept the folder of MediaShelf.
+    oldIds: ['mediadeck'],
+    oldProcesses: ['MediaDeck.exe'],
+    exe: [
+      path.join(local, 'Programs', 'mediashelf', 'FileDeck.exe'), path.join(local, 'Programs', 'filedeck', 'FileDeck.exe'),
+      path.join(local, 'Programs', 'mediashelf', 'MediaDeck.exe'), path.join(local, 'Programs', 'mediadeck', 'MediaDeck.exe'),
+    ],
+  },
+  {
+    id: 'gearscope', name: 'GearScope', process: 'GearScope.exe', phone: true,
+    exe: [path.join(programs, 'GearScope', 'GearScope.exe')],
+  },
+];
+
+const LINK_ID = /^[a-z][a-z0-9-]{1,30}$/;
+const KEY = /^[A-Za-z0-9_-]{32,128}$/;
+
+/** Whether a process with this id runs. */
+function alive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: it runs, but belongs to someone else (an elevated app).
+    return error.code === 'EPERM';
+  }
+}
+
+/** The names of the programs running now, lower case. */
+function runningNames() {
+  return new Promise((resolve) => {
+    execFile('tasklist.exe', ['/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 10e3, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
+      const names = new Set();
+      for (const line of String(stdout || '').split(/\r?\n/)) {
+        const match = /^"([^"]+)"/.exec(line);
+        if (match) names.add(match[1].toLowerCase());
+      }
+      resolve(names);
+    });
+  });
+}
+
+class Tools {
+  constructor({ linksDir, t = (key) => key, running = runningNames, launch = null, exists = fs.existsSync, now = Date.now }) {
+    Object.assign(this, { linksDir, t, running, exists, now });
+    this.launchProgram = launch || ((exe) => {
+      const child = spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: false });
+      child.on('error', (error) => console.error(`Cannot start ${exe}:`, error.message));
+      child.unref();
+    });
+    this.names = new Set();
+    this.checked = 0;
+    fs.mkdirSync(linksDir, { recursive: true });
+  }
+
+  /** The link a running tool left, or null; a tool renamed may have left it under its old id. */
+  link(id) {
+    const old = TOOLS.find((tool) => tool.id === id)?.oldIds || [];
+    for (const name of [id, ...old]) {
+      const data = this.linkOf(name);
+      if (data) return data;
+    }
+    return null;
+  }
+
+  linkOf(id) {
+    if (!LINK_ID.test(id)) return null;
+    try {
+      const data = JSON.parse(fs.readFileSync(path.join(this.linksDir, `${id}.json`), 'utf8'));
+      if (data.id !== id || !Number.isInteger(data.port) || data.port < 1 || data.port > 65535 || !KEY.test(String(data.key))) return null;
+      if (!alive(data.pid)) return null;
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The installed program of a tool: the one its link names first, then the usual places. */
+  exeOf(tool) {
+    const linked = this.link(tool.id)?.exe;
+    const candidates = [linked, ...tool.exe].filter((file) => typeof file === 'string' && /\.exe$/i.test(file));
+    return candidates.find((file) => this.exists(file)) || '';
+  }
+
+  /** Reads the running programs again, at most every 2 seconds. */
+  async refresh() {
+    if (this.now() - this.checked < 2000) return;
+    this.checked = this.now();
+    this.names = await this.running();
+  }
+
+  /** What the pages show of each tool. */
+  async list() {
+    await this.refresh();
+    return TOOLS.map((tool) => {
+      const exe = this.exeOf(tool);
+      const link = tool.phone ? this.link(tool.id) : null;
+      return {
+        id: tool.id,
+        name: tool.name,
+        installed: Boolean(exe),
+        running: Boolean(link) || [tool.process, ...(tool.oldProcesses || [])].some((name) => this.names.has(name.toLowerCase())),
+        phone: tool.phone,
+        // The phone page answers only while the tool runs a version that writes its link.
+        linked: Boolean(link),
+        version: link?.version || '',
+        // The icons of the tools are copies of their own, kept in ui/tools/.
+        icon: `/ui/tools/${tool.id}.png`,
+      };
+    });
+  }
+
+  toolOf(id) {
+    const tool = TOOLS.find((item) => item.id === id);
+    if (!tool) throw new Error(this.t('tool.unknown'));
+    return tool;
+  }
+
+  /** Starts a tool on the PC. A running one is left alone: it shows itself at a second start. */
+  launch(id) {
+    const tool = this.toolOf(id);
+    const exe = this.exeOf(tool);
+    if (!exe) throw new Error(this.t('tool.notInstalled', { name: tool.name }));
+    this.launchProgram(exe);
+    this.checked = 0;
+    return true;
+  }
+}
+
+module.exports = { Tools, TOOLS, alive, runningNames };
