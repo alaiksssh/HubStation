@@ -7,22 +7,22 @@
   z-index: 25;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 66px;
+  width: 16px;
+  height: 48px;
   padding: 0;
   border: 1px solid var(--border, #ffffff1a);
   border-left: 0;
-  border-radius: 0 12px 12px 0;
+  border-radius: 0 10px 10px 0;
   background: var(--surface-alt, #28282c);
-  color: var(--accent, #22d3ee);
-  opacity: .85;
-  box-shadow: 0 4px 16px #0006;
+  color: var(--dim, #9a9aa3);
+  opacity: .8;
+  box-shadow: 0 2px 10px #0005;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
 /* A wider place to tap than the tab looks. */
-.hub-switch-tab::before { content: ''; position: absolute; inset: -12px -14px -12px 0; }
-.hub-switch-tab .hub-switch-icon { width: 18px; height: 18px; }
+.hub-switch-tab::before { content: ''; position: absolute; inset: -14px -22px -14px 0; }
+.hub-switch-tab .hub-switch-icon { width: 14px; height: 14px; }
 
 /* Out of the way while the tool shows a video, a sheet or its own drawer. */
 body.viewing .hub-switch-tab, body.selecting .hub-switch-tab,
@@ -66,3 +66,5 @@ body:has(.sheet-layer, .drawer-layer) .hub-switch-tab { display: none; }
 .hub-switch-name small { color: var(--dim, #9a9aa3); font-size: 12.5px; font-weight: 400; }
 .hub-switch-name small.ok { color: var(--ok, #4ade80); }
 .hub-switch-name small.warn { color: var(--warn, #fbbf24); }
+/* A tool's text editor (FileDeck) takes the whole screen: the arrow would sit on its text. */
+body.text-editing .hub-switch-tab { display: none; }

@@ -1,7 +1,7 @@
 {
   "name": "hubstation",
   "productName": "HubStation",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Hub of the user's tools, reachable from the phone, with a view of the home network",
   "author": "HubStation",

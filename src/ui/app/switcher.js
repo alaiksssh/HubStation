@@ -1,5 +1,5 @@
 // The tool switcher. HubStation adds it to the phone page of every tool it relays (phone.js
-// `withSwitcher`): a tab on the left edge of the screen opens a panel with HubStation and the tools,
+// `withSwitcher`): a small arrow on the left edge of the screen opens a panel with HubStation and the tools,
 // to go from one to another in one tap. It takes the colours of the tool's page (the tools set the
 // same colour names: --surface, --text, --accent), and stays out of the way while the tool shows a
 // video, a sheet or its own drawer (switcher.css).
@@ -96,7 +96,8 @@ async function open() {
 async function start() {
   const hello = await getJson('/api/hello');
   ({ t } = translator(hello?.language));
-  const tab = h('button', { type: 'button', class: 'hub-switch-tab', 'aria-label': t('switch.open'), onClick: open }, icon('tools'));
+  // A plain arrow: the grid of squares it showed before read as a QR code.
+  const tab = h('button', { type: 'button', class: 'hub-switch-tab', 'aria-label': t('switch.open'), onClick: open }, icon('next'));
   document.body.append(tab);
 }
 
