@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { Phone, isPrivate, deviceKind, addresses, withSwitcher } = require('../src/main/phone.js');
+const { Phone, isPrivate, viaOf, deviceKind, addresses, withSwitcher } = require('../src/main/phone.js');
 const { Tools, alive } = require('../src/main/tools.js');
 
 const KEY = 'k'.repeat(43);
@@ -47,8 +47,9 @@ test('tools: a link counts only while its program runs and with a valid key', as
   write({});
   const list = await tools.list();
   assert.deepEqual(list.map((tool) => [tool.id, tool.installed, tool.running, tool.linked]), [
-    ['clipshelf', false, false, false], ['filedeck', true, true, true], ['gearscope', true, true, false],
+    ['clipshelf', false, false, false], ['filedeck', true, true, true], ['gearscope', true, true, false], ['pageforge', false, false, false],
   ]);
+  assert.equal(list[3].phone, false);
   assert.equal(list[1].icon, '/ui/tools/filedeck.png');
   assert.throws(() => tools.launch('clipshelf'), /tool.notInstalled/);
   assert.equal(alive(process.pid), true);
@@ -221,4 +222,18 @@ test('the relay: key and phone added, cookies dropped both ways; phone actions l
   } finally {
     await close();
   }
+});
+
+test('how a phone reaches the PC: home network or Tailscale', () => {
+  assert.equal(viaOf('192.168.0.40'), 'home');
+  assert.equal(viaOf('::ffff:192.168.0.40'), 'home');
+  assert.equal(viaOf('100.101.102.103'), 'tailscale');
+  assert.equal(viaOf('::ffff:100.64.0.1'), 'tailscale');
+  assert.equal(viaOf('100.128.0.1'), 'home');
+});
+
+test('a request from the PC\'s own home address came through Tailscale', () => {
+  assert.equal(viaOf('192.168.0.29', ['192.168.0.29']), 'tailscale');
+  assert.equal(viaOf('::ffff:192.168.0.29', ['192.168.0.29']), 'tailscale');
+  assert.equal(viaOf('192.168.0.40', ['192.168.0.29']), 'home');
 });

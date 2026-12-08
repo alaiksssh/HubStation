@@ -5,10 +5,11 @@ import {
   t, h, icon, button, onPc, setLanguage, applyTheme, loadState, listen, whenUnpaired, toast, api, confirmAction,
 } from './kit.js';
 import { toolsView, networkView, askLaunch } from './views.js';
+import { printerView } from './printerView.js';
 
 const TABS = onPc
-  ? [['tools', 'tools'], ['network', 'network'], ['phone', 'phone'], ['settings', 'gear']]
-  : [['tools', 'tools'], ['network', 'network'], ['me', 'phone']];
+  ? [['tools', 'tools'], ['network', 'network'], ['printer', 'printer'], ['phone', 'phone'], ['settings', 'gear']]
+  : [['tools', 'tools'], ['network', 'network'], ['printer', 'printer'], ['me', 'phone']];
 
 let state = null;
 let tab = 'tools';
@@ -37,7 +38,11 @@ function meView() {
   return h('div', { class: 'page' },
     h('header', { class: 'page-head' }, h('h1', {}, t('nav.me'))),
     h('section', { class: 'block' },
-      h('dl', { class: 'facts' }, h('div', { class: 'fact' }, h('dt', {}, t('phone.myName')), h('dd', {}, me.name || t(`phone.kind.${me.kind || 'other'}`)))),
+      h('dl', { class: 'facts' },
+        h('div', { class: 'fact' }, h('dt', {}, t('phone.myName')), h('dd', {}, me.name || t(`phone.kind.${me.kind || 'other'}`))),
+        // Read again at each state: it changes when the phone leaves the home Wi-Fi.
+        h('div', { class: 'fact' }, h('dt', {}, t('phone.via')), h('dd', { 'data-via': me.via || 'home' },
+          t(me.via === 'tailscale' ? 'phone.viaTailscale' : 'phone.viaHome')))),
       h('p', { class: 'dim' }, t('phone.homeScreen'))),
     h('section', { class: 'block' },
       button({
@@ -54,7 +59,10 @@ function meView() {
 function render() {
   nav.replaceChildren(
     ...TABS.map(([id, name]) => {
-      const fresh = id === 'network' ? state.network.devices.filter((device) => device.isNew).length : 0;
+      // The printer tab counts what needs a hand: low cartridges and problems that stop it.
+      const status = state.printer?.status;
+      const fresh = id === 'network' ? state.network.devices.filter((device) => device.isNew).length
+        : id === 'printer' && status?.reachable ? status.supplies.filter((supply) => supply.isLow).length + status.reasons.filter((reason) => reason.level === 'error').length : 0;
       return h('button', {
         type: 'button', class: `nav-item ${tab === id ? 'on' : ''}`, 'data-tab': id, 'aria-current': tab === id ? 'page' : null,
         onClick: () => {
@@ -67,6 +75,7 @@ function render() {
   const views = {
     tools: () => toolsView(state, () => state),
     network: () => networkView(state, refresh),
+    printer: () => printerView(state, refresh),
     phone: () => pcViews.phoneView(state, refresh),
     settings: () => pcViews.settingsView(state, refresh),
     me: () => meView(),
@@ -188,6 +197,8 @@ async function boot() {
   window.addEventListener('error', (event) => window.hub?.pageError(event.message));
   window.addEventListener('unhandledrejection', (event) => window.hub?.pageError(event.reason?.message || event.reason));
   if (onPc) {
+    // A file dropped outside the printer page must not open in the window.
+    for (const name of ['dragover', 'drop']) window.addEventListener(name, (event) => event.preventDefault());
     pcViews = await import('./pcViews.js');
     window.hub.onShowTab((id) => {
       tab = id;

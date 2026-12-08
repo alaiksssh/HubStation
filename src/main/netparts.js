@@ -54,6 +54,18 @@ function hostsOf(subnet) {
   return hosts;
 }
 
+/**
+ * Whether a route as Tailscale lists them ("192.168.1.0/24", "192.168.1.20/32") holds the IPv4 address
+ * `ip`. Not 0.0.0.0/0: that one is an exit node, used only by a phone that chose this PC as its way out.
+ */
+function routeHolds(route, ip) {
+  const [base, bits] = String(route).split('/');
+  const size = Number(bits);
+  if (!isLan(ip) || !/^\d{1,3}(\.\d{1,3}){3}$/.test(base) || !(size >= 1 && size <= 32)) return false;
+  const block = 2 ** (32 - size);
+  return Math.floor(toNumber(base) / block) === Math.floor(toNumber(ip) / block);
+}
+
 const inSubnet = (ip, subnet) => isLan(ip) && toNumber(ip) >= subnet.start && toNumber(ip) < subnet.start + subnet.size;
 
 /** A MAC address as AA:BB:CC:DD:EE:FF, or '' for none, all zeros, broadcast or multicast. */
@@ -354,7 +366,7 @@ function kindOf({ self = false, gateway = false, names = [], vendor = '', label 
 }
 
 module.exports = {
-  isLan, subnets, hostsOf, inSubnet, normalMac, isRandomMac, vendorOf, netbiosQuery, parseNetbios, ptrQuery,
+  isLan, subnets, hostsOf, inSubnet, routeHolds, normalMac, isRandomMac, vendorOf, netbiosQuery, parseNetbios, ptrQuery,
   parsePtr, readName, shortName, kindOf, toNumber, toIp, MAX_HOSTS, servicesQuery, parseRecords, servicesInfo,
   looksLikeCode, appleModel, SSDP_SEARCH, ssdpLocation, parseUpnp, pageTitle, pageRedirect, displayName,
 };

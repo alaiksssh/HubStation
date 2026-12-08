@@ -9,7 +9,7 @@ const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src')
 // Keys built from a value at run time: the tool ids, the kinds of devices and phones, the services
 // a device offers, the nav tabs,
 // the themes and colours.
-const DYNAMIC = [/^tool\.\w+\.text$/, /^kind\./, /^network\.service\./, /^phone\.kind\./, /^nav\./, /^theme\./, /^accent\./];
+const DYNAMIC = [/^printer\.(state|reason|color|job|phase)\./, /^tool\.\w+\.text$/, /^kind\./, /^network\.service\./, /^phone\.kind\./, /^nav\./, /^theme\./, /^accent\./];
 
 function sources(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

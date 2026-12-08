@@ -34,7 +34,11 @@ const TYPES = {
 };
 const PAGE_POLICY = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 // What a phone may ask; the rest (the phone access itself, the settings) is the PC's.
-const PHONE_ACTIONS = ['scan', 'renameDevice', 'markKnown', 'forgetDevice', 'wake', 'launchTool', 'refreshTailscale'];
+const PHONE_ACTIONS = ['scan', 'renameDevice', 'markKnown', 'forgetDevice', 'wake', 'launchTool', 'refreshTailscale',
+  'printerWatch', 'printerRefresh', 'printCancel', 'scanStart', 'scanOptions'];
+// The largest file a phone may send to the printer.
+const PRINT_LIMIT = 200 * 1024 * 1024;
+const SCAN_TYPES = { '.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
 // Headers a phone sends that the tool must not get: the hub's cookie, and what would let a phone
 // pretend to be HubStation.
 const DROPPED = ['cookie', 'host', 'x-hub-key', 'x-hub-device', 'x-hub-name', 'x-hub-prefix', 'connection', 'keep-alive'];
@@ -67,6 +71,24 @@ function isPrivate(ip) {
       || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
   }
   return text === '::1' || /^f[cd][0-9a-f]{2}:/.test(text) || /^fe[89ab][0-9a-f]:/.test(text);
+}
+
+/** This PC's own IPv4 addresses on its networks (not loopback). */
+function ownAddresses(interfaces = os.networkInterfaces()) {
+  // Node gave the family as 4 instead of 'IPv4' for a while.
+  return Object.values(interfaces).flat()
+    .filter((item) => item && !item.internal && (item.family === 'IPv4' || item.family === 4)).map((item) => item.address);
+}
+
+/**
+ * How a phone reaches the PC: 'tailscale' when its request comes from a Tailscale address (100.64/10),
+ * or from this PC's own home address: Tailscale on Windows may carry the home address to an away
+ * phone by opening the connection itself. A phone on the home Wi-Fi has an address of its own.
+ */
+function viaOf(ip, own = []) {
+  const v4 = String(ip || '').toLowerCase().replace(/^::ffff:/, '');
+  const [a, b] = v4.split('.').map(Number);
+  return (a === 100 && b >= 64 && b <= 127) || own.includes(v4) ? 'tailscale' : 'home';
 }
 
 /** The kind of phone, from its browser's description, to name it on the PC. */
@@ -108,8 +130,8 @@ class Phone {
    * `state(device)` gives what the phone page shows; `actions` holds what the PC does too;
    * `tools` finds the link of each tool; `onChange` tells the PC page that this access changed.
    */
-  constructor({ settings, tools, state, actions, hello, t, onChange = () => {}, listen = null, now = Date.now }) {
-    Object.assign(this, { settings, tools, state, actions, hello, t, onChange, now });
+  constructor({ settings, tools, state, actions, hello, t, printer = null, onChange = () => {}, listen = null, now = Date.now }) {
+    Object.assign(this, { settings, tools, state, actions, hello, t, printer, onChange, now });
     this.listen = listen || ((server, port) => new Promise((resolve, reject) => {
       server.once('error', reject);
       // HUBSTATION_PHONE_HOST keeps a check run on this PC only: no port opened to the network.
@@ -414,6 +436,58 @@ class Phone {
     return undefined;
   }
 
+  /**
+   * A file a phone sends to the printer: its bytes as the body, its name and the options in the address.
+   * The same X-Hub header as the actions keeps other sites from printing through the phone.
+   */
+  async receivePrint(req, res, url, device) {
+    if (req.headers['x-hub'] !== '1' || !this.printer) return this.json(res, 403, { error: this.t('main.denied') });
+    try {
+      const declared = Number(req.headers['content-length'] || 0);
+      if (declared > PRINT_LIMIT) throw new Error(this.t('printer.tooLarge'));
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > PRINT_LIMIT) throw new Error(this.t('printer.tooLarge'));
+        chunks.push(chunk);
+      }
+      const q = url.searchParams;
+      const value = await this.printer.print({
+        name: q.get('name') || 'document',
+        data: Buffer.concat(chunks),
+        options: { copies: q.get('copies'), duplex: q.get('duplex') === '1', mono: q.get('mono') === '1', pages: q.get('pages') || '' },
+        from: device.name || this.t(`phone.kind.${device.kind}`),
+      });
+      return this.json(res, 200, { value });
+    } catch (error) {
+      if (!res.headersSent) return this.json(res, 200, { error: error.message || String(error) });
+      return undefined;
+    }
+  }
+
+  /** A scan of the scans folder, to open or keep on the phone. */
+  sendScan(req, res, encoded) {
+    let name = '';
+    try {
+      name = decodeURIComponent(encoded);
+    } catch {
+      return this.json(res, 404, { error: 'Not found' });
+    }
+    const file = this.printer?.scanPath(name);
+    if (!file) return this.json(res, 404, { error: this.t('printer.scanGone') });
+    const { size } = fs.statSync(file);
+    res.writeHead(200, {
+      'Content-Type': SCAN_TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': size,
+      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(path.basename(file))}`,
+      'Cache-Control': 'no-store',
+    });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+    return undefined;
+  }
+
   async handle(req, res) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -475,7 +549,7 @@ class Phone {
     }
 
     if (url.pathname === '/api/state' && req.method === 'GET') {
-      return this.json(res, 200, { value: { ...(await this.state()), me: { id: device.id, name: device.name, kind: device.kind } } });
+      return this.json(res, 200, { value: { ...(await this.state()), me: { id: device.id, name: device.name, kind: device.kind, via: viaOf(req.socket.remoteAddress, ownAddresses()) } } });
     }
 
     if (url.pathname === '/api/events' && req.method === 'GET') {
@@ -486,6 +560,9 @@ class Phone {
       res.on('close', () => this.streams.delete(stream));
       return undefined;
     }
+
+    if (url.pathname === '/api/print' && req.method === 'POST') return this.receivePrint(req, res, url, device);
+    if (parts[0] === 'api' && parts[1] === 'scans' && parts.length === 3 && reading) return this.sendScan(req, res, parts[2]);
 
     if (parts[0] === 'api' && parts.length === 2 && req.method === 'POST') {
       // A page of another site cannot add this header without the browser asking first, which this
@@ -499,7 +576,8 @@ class Phone {
           this.forget(device.id);
           value = true;
         } else if (PHONE_ACTIONS.includes(name)) {
-          value = await this.actions[name](body && typeof body === 'object' ? body : {});
+          // The phone's name goes along: a print job or a scan says who sent it.
+          value = await this.actions[name](body && typeof body === 'object' ? body : {}, device.name || this.t(`phone.kind.${device.kind}`));
         } else {
           throw new Error(this.t('main.denied'));
         }
@@ -513,4 +591,4 @@ class Phone {
   }
 }
 
-module.exports = { Phone, isPrivate, deviceKind, addresses, withSwitcher, DEFAULT_PORT, PHONE_ACTIONS, COOKIE };
+module.exports = { Phone, isPrivate, viaOf, deviceKind, addresses, withSwitcher, DEFAULT_PORT, PHONE_ACTIONS, COOKIE };

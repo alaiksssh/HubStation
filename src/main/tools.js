@@ -38,6 +38,11 @@ const TOOLS = [
     id: 'gearscope', name: 'GearScope', process: 'GearScope.exe', phone: true,
     exe: [path.join(programs, 'GearScope', 'GearScope.exe')],
   },
+  // The PDF editor (1.5.1): on the PC only. The scans saved as PDF open in it when it is installed.
+  {
+    id: 'pageforge', name: 'PageForge', process: 'PageForge.exe', phone: false,
+    exe: [path.join(local, 'Programs', 'pageforge', 'PageForge.exe')],
+  },
 ];
 
 const LINK_ID = /^[a-z][a-z0-9-]{1,30}$/;
@@ -159,14 +164,23 @@ class Tools {
     return tool;
   }
 
-  /** Starts a tool on the PC. A running one is left alone: it shows itself at a second start. */
-  launch(id) {
+  /**
+   * Starts a tool on the PC, with `files` to open when given. A running one is left alone: it shows
+   * itself at a second start, and opens the files given then.
+   */
+  launch(id, files = []) {
     const tool = this.toolOf(id);
     const exe = this.exeOf(tool);
     if (!exe) throw new Error(this.t('tool.notInstalled', { name: tool.name }));
-    this.launchProgram(exe);
+    this.launchProgram(exe, files);
     this.checked = 0;
     return true;
+  }
+
+  /** Whether a tool is installed on this PC. */
+  installed(id) {
+    const tool = TOOLS.find((item) => item.id === id);
+    return Boolean(tool && this.exeOf(tool));
   }
 
   /**

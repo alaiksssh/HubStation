@@ -100,9 +100,39 @@ export function phoneView(state, refresh) {
           h('code', {}, address.url)))),
         h('p', { class: 'dim small-text' }, t('phone.firewall')))),
     phone.running && devicesBlock(phone, refresh),
-    h('section', { class: 'block help' },
-      h('h2', {}, icon('shield'), t('phone.vpnTitle')),
-      h('p', {}, t('phone.vpnText'))));
+    shareBlock(phone, refresh));
+}
+
+/**
+ * One address everywhere: Tailscale carries the PC's home address to the phone when it is away, and
+ * turns itself on outside the home Wi-Fi (VPN On Demand on the iPhone). The icon of the home screen
+ * keeps the home address and works in both places.
+ */
+function shareBlock(phone, refresh) {
+  const state = phone.share || 'none';
+  const home = phone.addresses.find((address) => !address.tailscale);
+  const share = async () => {
+    await act('shareHomeAddress');
+    refresh();
+  };
+  const line = {
+    on: h('p', { class: 'tool-note ok' }, icon('check'), t('phone.shareOn', { url: home?.url || '' })),
+    waiting: h('p', { class: 'tool-note warn' }, icon('info'), t('phone.shareWaiting')),
+    none: h('p', { class: 'dim' }, t('phone.shareNone')),
+    off: h('p', { class: 'tool-note warn' }, icon('warning'), t('phone.shareOff')),
+    missing: h('p', { class: 'tool-note warn' }, icon('warning'), t('phone.shareMissing')),
+    nohome: h('p', { class: 'dim' }, t('phone.shareNoHomeYet')),
+  }[state];
+  return h('section', { class: 'block help share-block', 'data-share': state },
+    h('h2', {}, icon('tailscale'), t('phone.shareTitle')),
+    h('p', {}, t('phone.shareText')),
+    line,
+    h('div', { class: 'share-actions' },
+      state === 'none' && button({ icon: 'link', label: t('phone.shareButton'), class: 'primary small', onClick: share }),
+      state === 'waiting' && button({ icon: 'open', label: t('phone.shareApprove'), class: 'small', onClick: () => act('openTailscaleAdmin') }),
+      state === 'waiting' && button({ icon: 'refresh', label: t('phone.shareCheck'), class: 'ghost small', onClick: () => act('refreshTailscale').then(refresh) })),
+    h('h3', {}, t('phone.vpnTitle')),
+    h('p', { class: 'dim' }, t('phone.vpnText')));
 }
 
 export function settingsView(state, refresh) {

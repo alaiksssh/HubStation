@@ -248,6 +248,8 @@ function parseTailscale(text) {
     online: self || Boolean(peer.Online),
     lastSeen: Date.parse(peer.LastSeen) > 0 ? Date.parse(peer.LastSeen) : 0,
     exitNode: Boolean(peer.ExitNode),
+    // The routes Tailscale carries to this machine: asked by it and approved on Tailscale's site.
+    routes: peer.PrimaryRoutes || [],
     self,
   });
   return {
@@ -261,21 +263,50 @@ function parseTailscale(text) {
   };
 }
 
-function tailscaleStatus() {
-  const exe = TAILSCALE_EXE.find((file) => !path.isAbsolute(file) || fs.existsSync(file));
-  return new Promise((resolve) => {
-    execFile(exe, ['status', '--json'], { windowsHide: true, timeout: 8000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+const tailscaleExe = () => TAILSCALE_EXE.find((file) => !path.isAbsolute(file) || fs.existsSync(file));
+
+/** Runs the Tailscale command line; resolves to its output, or rejects with what it said. */
+function runTailscale(args, timeout = 8000) {
+  return new Promise((resolve, reject) => {
+    execFile(tailscaleExe(), args, { windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (error && !stdout) {
-        resolve({ installed: error.code !== 'ENOENT', state: '', running: false, peers: [], self: null, error: error.code === 'ENOENT' ? '' : error.message });
+        reject(Object.assign(new Error(String(stderr || error.message).trim()), { code: error.code }));
         return;
       }
-      try {
-        resolve(parseTailscale(stdout));
-      } catch (problem) {
-        resolve({ installed: true, state: '', running: false, peers: [], self: null, error: problem.message });
-      }
+      resolve(stdout);
     });
   });
+}
+
+/**
+ * The routes this PC asks Tailscale to carry, approved or not. `status` only lists approved ones;
+ * the preferences hold every one asked. Best effort: an old Tailscale without `debug prefs` gives [].
+ */
+async function advertisedRoutes() {
+  try {
+    return JSON.parse(await runTailscale(['debug', 'prefs'])).AdvertiseRoutes || [];
+  } catch {
+    return [];
+  }
+}
+
+async function tailscaleStatus() {
+  let text;
+  try {
+    text = await runTailscale(['status', '--json']);
+  } catch (error) {
+    return { installed: error.code !== 'ENOENT', state: '', running: false, peers: [], self: null, advertised: [], error: error.code === 'ENOENT' ? '' : error.message };
+  }
+  try {
+    return { ...parseTailscale(text), advertised: await advertisedRoutes() };
+  } catch (problem) {
+    return { installed: true, state: '', running: false, peers: [], self: null, advertised: [], error: problem.message };
+  }
+}
+
+/** Asks Tailscale to carry exactly `routes` to this PC (`tailscale set` replaces the whole list). */
+function setAdvertisedRoutes(routes) {
+  return runTailscale(['set', `--advertise-routes=${routes.join(',')}`], 20e3);
 }
 
 /** The magic packet of Wake-on-LAN: 6 times FF, then the MAC 16 times. */
@@ -292,13 +323,13 @@ class Network {
    */
   constructor({ store, t, onChange = () => {}, onNew = () => {}, now = Date.now, sweep = arpSweep, names = askNames,
     reverse = boxName, tailscale = tailscaleStatus, interfaces = () => os.networkInterfaces(), gateway = defaultGateway,
-    details = askDetails, hostname = os.hostname }) {
-    Object.assign(this, { store, t, onChange, onNew, now, sweep, names, reverse, tailscale, interfaces, gateway, details, hostname });
+    details = askDetails, hostname = os.hostname, advertise = setAdvertisedRoutes }) {
+    Object.assign(this, { store, t, onChange, onNew, now, sweep, names, reverse, tailscale, interfaces, gateway, details, hostname, advertise });
     this.scanning = null;
     this.error = '';
     this.subnet = null;
     // Not read yet: neither installed nor missing.
-    this.tail = { installed: true, running: false, state: '', peers: [], self: null };
+    this.tail = { installed: true, running: false, state: '', peers: [], self: null, advertised: [] };
     this.timer = null;
     store.data.devices ||= {};
   }
@@ -469,6 +500,40 @@ class Network {
     return this.tail;
   }
 
+  /**
+   * Whether Tailscale carries the PC's home address `ip` to the phone: 'on' (approved), 'waiting'
+   * (asked, not approved yet on Tailscale's site), 'none' (not asked), 'off' (Tailscale stopped),
+   * 'missing' (not installed), 'nohome' (no home address).
+   */
+  homeShare(ip) {
+    const tail = this.tail;
+    if (!tail.installed) return 'missing';
+    if (!tail.running) return 'off';
+    if (!parts.isLan(ip)) return 'nohome';
+    if ((tail.self?.routes || []).some((route) => parts.routeHolds(route, ip))) return 'on';
+    if ((tail.advertised || []).some((route) => parts.routeHolds(route, ip))) return 'waiting';
+    return 'none';
+  }
+
+  /**
+   * One address for the phone, at home and outside: Tailscale carries the PC's home address (`ip`)
+   * to the phone when it is away. Only this PC's own address (a /32), never the whole home network.
+   * The address shared before by HubStation is dropped (the PC's address may have changed); routes
+   * asked by anything else stay.
+   */
+  async shareHomeAddress(ip) {
+    if (!parts.isLan(ip)) throw new Error(this.t('phone.shareNoHome'));
+    const tail = await this.tailscale();
+    if (!tail.running) throw new Error(this.t('phone.shareNoTailscale'));
+    const mine = `${ip}/32`;
+    const before = this.store.data.sharedRoute;
+    const routes = [...new Set([...(tail.advertised || []).filter((route) => route !== before), mine])];
+    await this.advertise(routes);
+    this.store.data.sharedRoute = mine;
+    this.store.save();
+    return this.refreshTailscale();
+  }
+
   /** Scans every `minutes` (0: never), and once a few seconds after the start. */
   setAuto(minutes, { firstIn = 4000 } = {}) {
     const value = Math.max(0, Math.min(1440, Math.round(Number(minutes) || 0)));
@@ -494,4 +559,4 @@ class Network {
   }
 }
 
-module.exports = { Network, parseTailscale, magicPacket, arpSweep, askNames, askDetails, webTitle, powershell };
+module.exports = { Network, parseTailscale, tailscaleStatus, magicPacket, arpSweep, askNames, askDetails, webTitle, powershell };

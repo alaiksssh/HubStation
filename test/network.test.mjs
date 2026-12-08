@@ -250,3 +250,45 @@ test('scans: what a device says it is is kept, and this PC gets its own name', a
   await network.scan();
   assert.equal(printer().model, 'Brother MFC-L3740CDW series');
 });
+
+test('the home address carried by Tailscale: routes, state, and asking only this PC\'s address', async () => {
+  assert.equal(parts.routeHolds('192.168.0.0/24', '192.168.0.29'), true);
+  assert.equal(parts.routeHolds('192.168.0.29/32', '192.168.0.29'), true);
+  assert.equal(parts.routeHolds('192.168.0.28/32', '192.168.0.29'), false);
+  assert.equal(parts.routeHolds('0.0.0.0/0', '192.168.0.29'), false); // an exit node, not a route
+  assert.equal(parts.routeHolds('fd7a::/48', '192.168.0.29'), false);
+  assert.deepEqual(parseTailscale(JSON.stringify({ BackendState: 'Running', Self: { ID: '1', PrimaryRoutes: ['192.168.0.29/32'] } })).self.routes,
+    ['192.168.0.29/32']);
+
+  const asked = [];
+  let tail = { installed: true, running: true, peers: [], self: { routes: [] }, advertised: ['10.9.0.0/16'] };
+  const store = { data: {}, save() {} };
+  const network = new Network({
+    store, t: (key) => key, tailscale: async () => tail,
+    advertise: async (routes) => {
+      asked.push(routes);
+      tail = { ...tail, advertised: routes };
+    },
+  });
+  assert.equal(network.homeShare('192.168.0.29'), 'off'); // not read yet
+  await network.refreshTailscale();
+  assert.equal(network.homeShare(''), 'nohome');
+  assert.equal(network.homeShare('192.168.0.29'), 'none');
+  await network.shareHomeAddress('192.168.0.29');
+  assert.deepEqual(asked.at(-1), ['10.9.0.0/16', '192.168.0.29/32']); // the other route stays
+  assert.equal(network.homeShare('192.168.0.29'), 'waiting');
+  // The PC's address changed: the old one HubStation asked goes, the new one comes.
+  await network.shareHomeAddress('192.168.0.40');
+  assert.deepEqual(asked.at(-1), ['10.9.0.0/16', '192.168.0.40/32']);
+  tail = { ...tail, self: { routes: ['192.168.0.40/32'] } };
+  await network.refreshTailscale();
+  assert.equal(network.homeShare('192.168.0.40'), 'on');
+  await assert.rejects(network.shareHomeAddress('100.1.1.1'), /phone.shareNoHome/);
+  tail = { ...tail, running: false };
+  await network.refreshTailscale();
+  assert.equal(network.homeShare('192.168.0.40'), 'off');
+  await assert.rejects(network.shareHomeAddress('192.168.0.40'), /phone.shareNoTailscale/);
+  tail = { installed: false, running: false, peers: [], self: null, advertised: [] };
+  await network.refreshTailscale();
+  assert.equal(network.homeShare('192.168.0.40'), 'missing');
+});
