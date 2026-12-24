@@ -7,6 +7,8 @@
 // and NAS, mDNS for Apple devices, printers and most smart things) and from the box (reverse DNS).
 // What a device is (its model, the name a person gave it) comes from the device too, asked once it
 // answered: the services it offers through mDNS, its UPnP description, the title of its web page.
+// Between the scans, listen.js hears what devices say to the whole network (phones answer little else), and
+// Tailscale and the phones paired with HubStation name the addresses they come from (`hear`).
 // Everything stays inside the home network and is only read: nothing goes to the internet.
 const dgram = require('node:dgram');
 const http = require('node:http');
@@ -22,6 +24,7 @@ const DNS_WAIT = 2000;
 const DETAIL_WAIT = 1500; // How long mDNS and SSDP answers may come in.
 const PAGE_WAIT = 2500; // A device's description or web page, each.
 const PAGE_LIMIT = 256 * 1024;
+const HEARD_FOR = 10 * 60e3; // How long what was heard waits for a scan to find its device.
 const TAILSCALE_EXE = [
   path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe'),
   'tailscale.exe',
@@ -250,6 +253,8 @@ function parseTailscale(text) {
     exitNode: Boolean(peer.ExitNode),
     // The routes Tailscale carries to this machine: asked by it and approved on Tailscale's site.
     routes: peer.PrimaryRoutes || [],
+    // Its address on the home network, when the two PCs speak directly there ('' otherwise).
+    lan: parts.isLan(String(peer.CurAddr || '').split(':')[0]) ? peer.CurAddr.split(':')[0] : '',
     self,
   });
   return {
@@ -323,8 +328,9 @@ class Network {
    */
   constructor({ store, t, onChange = () => {}, onNew = () => {}, now = Date.now, sweep = arpSweep, names = askNames,
     reverse = boxName, tailscale = tailscaleStatus, interfaces = () => os.networkInterfaces(), gateway = defaultGateway,
-    details = askDetails, hostname = os.hostname, advertise = setAdvertisedRoutes }) {
-    Object.assign(this, { store, t, onChange, onNew, now, sweep, names, reverse, tailscale, interfaces, gateway, details, hostname, advertise });
+    details = askDetails, hostname = os.hostname, advertise = setAdvertisedRoutes, ask = () => {} }) {
+    Object.assign(this, { store, t, onChange, onNew, now, sweep, names, reverse, tailscale, interfaces, gateway, details, hostname, advertise, ask });
+    this.heard = new Map(); // MAC or address -> { said, at }: heard before a scan found the device.
     this.scanning = null;
     this.error = '';
     this.subnet = null;
@@ -382,6 +388,7 @@ class Network {
       const scanned = chosen.length ? chosen : [subnets[0]];
       this.subnet = scanned[0];
       const hosts = scanned.flatMap(parts.hostsOf);
+      this.ask(scanned[0].address);
       const sweep = this.sweep(scanned);
       const [arp, names] = await Promise.all([sweep, this.names(hosts, sweep.catch(() => {}))]);
       const found = new Map(arp.found);
@@ -391,13 +398,46 @@ class Network {
         Promise.all(ips.map(async (ip) => [ip, await this.reverse(ip)])).then((list) => new Map(list)),
         this.details(ips.filter((ip) => !scanned.some((subnet) => subnet.address === ip))).catch(() => new Map()),
       ]);
+      await tail;
       this.record(found, names, boxNames, arp.gateway || gateway, scanned, details);
+      for (const peer of this.tail.peers) if (peer.lan) this.hear({ ip: peer.lan, friendly: peer.name });
       this.error = '';
     } catch (error) {
       console.error('Network scan failed:', error.message);
       this.error = error.message;
     }
-    await tail;
+    await tail.catch(() => {});
+  }
+
+  /**
+   * What a device said by itself, or what Tailscale or the pairing knows of it, by MAC or by address. A
+   * device not found yet gets it at the next scan. `sure`: a name the user typed in HubStation, which
+   * replaces the one the device gave.
+   */
+  hear({ mac = '', ip = '', ...said }) {
+    const device = mac ? this.devices[mac] : Object.values(this.devices).find((item) => item.ip === ip && item.scanId === this.store.data.lastScanId);
+    if (!device) {
+      if (this.heard.size > 500) this.heard.clear();
+      this.heard.set(mac || ip, { said: { ...this.heard.get(mac || ip)?.said, ...Object.fromEntries(Object.entries(said).filter(([, value]) => value?.length || value === true)) }, at: this.now() });
+      return;
+    }
+    if (!this.take(device, said)) return;
+    this.store.save();
+    this.onChange();
+  }
+
+  /** Adds what was heard to a device. Returns whether that changed it. */
+  take(device, { name = '', friendly = '', model = '', services = [], sure = false }) {
+    const before = JSON.stringify([device.said, device.friendly, device.model, device.services, device.names]);
+    if (name) {
+      // Kept apart from the names of the scans, which replace each other.
+      device.said = name;
+      device.names = [...new Set([...(device.names || []), name])];
+    }
+    if (friendly && (sure || !device.friendly)) device.friendly = friendly;
+    if (model && !device.model) device.model = model;
+    if (services.length) device.services = [...new Set([...(device.services || []), ...services])];
+    return before !== JSON.stringify([device.said, device.friendly, device.model, device.services, device.names]);
   }
 
   /** Writes down what a scan found, and reports the devices never seen before. */
@@ -412,7 +452,7 @@ class Network {
       const known = this.devices[key];
       const device = known || { key, mac, firstSeen: this.now(), known: first, label: '' };
       const self = selves.has(ip);
-      const nameList = [heard.mdns, heard.netbios, boxNames.get(ip), self && String(this.hostname() || '')].filter(Boolean);
+      const nameList = [heard.mdns, heard.netbios, boxNames.get(ip), self && String(this.hostname() || ''), device.said].filter(Boolean);
       // A device that said nothing this time keeps what it said before.
       const said = details.get(ip) || {};
       Object.assign(device, {
@@ -427,6 +467,11 @@ class Network {
         self,
         gateway: ip === gateway,
       });
+      for (const id of [mac, ip]) {
+        const heardOf = this.heard.get(id);
+        if (heardOf && this.now() - heardOf.at < HEARD_FOR) this.take(device, heardOf.said);
+        this.heard.delete(id);
+      }
       // This PC is never news.
       if (device.self) device.known = true;
       if (!known) {

@@ -193,17 +193,20 @@ const SERVICE_TYPES = {
   '_googlecast._tcp': 'cast', '_airplay._tcp': 'airplay', '_raop._tcp': 'airplay', '_ipp._tcp': 'printer',
   '_ipps._tcp': 'printer', '_printer._tcp': 'printer', '_pdl-datastream._tcp': 'printer', '_scanner._tcp': 'scanner',
   '_uscan._tcp': 'scanner', '_hap._tcp': 'homekit', '_spotify-connect._tcp': 'spotify', '_smb._tcp': 'files',
-  '_afpovertcp._tcp': 'files', '_companion-link._tcp': 'apple', '_device-info._tcp': '', '_sonos._tcp': 'speaker',
+  '_afpovertcp._tcp': 'files', '_companion-link._tcp': 'apple', '_rdlink._tcp': 'apple', '_apple-mobdev2._tcp': 'apple', '_device-info._tcp': '', '_sonos._tcp': 'speaker',
   '_amzn-wplay._tcp': 'cast', '_androidtvremote2._tcp': 'cast', '_http._tcp': 'web', '_ssh._tcp': 'ssh',
 };
 const ASKED_TYPES = ['_services._dns-sd._udp', ...Object.keys(SERVICE_TYPES).filter((type) => type !== '_http._tcp' && type !== '_ssh._tcp')];
 
-/** One mDNS question for the services a device offers and the common kinds of service, answered to this port. */
-function servicesQuery(id = 0) {
+/**
+ * One mDNS question for the services a device offers and the common kinds of service. The answer comes to
+ * the port that asked, or to the whole network with `toAll` (asked from the mDNS port itself).
+ */
+function servicesQuery(id = 0, { toAll = false } = {}) {
   const parts = [Buffer.from([id >> 8, id & 255, 0, 0, 0, ASKED_TYPES.length, 0, 0, 0, 0, 0, 0])];
   for (const type of ASKED_TYPES) {
     for (const label of `${type}.local`.split('.')) parts.push(Buffer.from([label.length]), Buffer.from(label, 'ascii'));
-    parts.push(Buffer.from([0, 0, 12, 0x80, 1]));
+    parts.push(Buffer.from([0, 0, 12, toAll ? 0 : 0x80, 1]));
   }
   return Buffer.concat(parts);
 }
@@ -279,13 +282,51 @@ function servicesInfo(records) {
     if (type === 16 && data && typeof data === 'object') {
       if (data.fn) named.fn ||= clean(data.fn);
       model ||= clean(data.ty || data.usb_mdl || (data.product || '').replace(/^\(|\)$/g, '') || data.md
-        || (data.model || data.am ? appleModel(data.model || data.am) : ''));
+        || (data.model || data.am || data.rpmd ? appleModel(data.model || data.am || data.rpmd) : ''));
     }
   }
   const friendly = [named.fn, named['_airplay._tcp'], named['_raop._tcp'], named['_companion-link._tcp'], named['_hap._tcp'],
     named['_sonos._tcp'], named['_ipp._tcp'], named['_printer._tcp'], named['_scanner._tcp'], named['_smb._tcp'], named['_spotify-connect._tcp']]
     .find((name) => name && !looksLikeCode(name)) || '';
   return { friendly, model, services: [...services] };
+}
+
+/**
+ * What an mDNS packet sent to the whole network says of its sender: { name, friendly, model, services }, or
+ * null. Only answers count: a question lists the answers its sender already knows, which are about others.
+ */
+function mdnsSaid(packet, ip) {
+  if (packet.length < 12 || !(packet[2] & 0x80)) return null;
+  const records = parseRecords(packet);
+  const own = records.find(({ type, data }) => type === 1 && data === ip);
+  const info = servicesInfo(records);
+  const name = own ? shortName(own.name) : '';
+  return name || info.friendly || info.model || info.services.length ? { name, ...info } : null;
+}
+
+/**
+ * What a device says of itself when it asks the box for an address (a DHCP request): { mac, name, model },
+ * or null. The name is the one given in its settings, or its model on many phones.
+ */
+function parseDhcp(packet) {
+  // A request (1) from a network card (type 1, 6 bytes), then the mark that starts the options.
+  if (packet.length < 241 || packet[0] !== 1 || packet[1] !== 1 || packet[2] !== 6 || packet.readUInt32BE(236) !== 0x63825363) return null;
+  const mac = normalMac(packet.subarray(28, 34).toString('hex'));
+  if (!mac) return null;
+  let name = '';
+  let system = '';
+  for (let at = 240; at < packet.length && packet[at] !== 255;) {
+    if (packet[at] === 0) { // Padding.
+      at += 1;
+      continue;
+    }
+    const value = packet.subarray(at + 2, at + 2 + packet[at + 1]);
+    if (packet[at] === 12) name = clean(value.toString('utf8').replace(/[\0-\x1f]/g, ''));
+    if (packet[at] === 60) system = value.toString('latin1');
+    at += 2 + (packet[at + 1] || 0);
+  }
+  const model = /^android-dhcp/i.test(system) ? 'Android' : '';
+  return name || model ? { mac, name: shortName(name), model } : null;
 }
 
 /** The unicast question of SSDP (UPnP): which devices does this address hold, and where they describe themselves. */
@@ -368,5 +409,5 @@ function kindOf({ self = false, gateway = false, names = [], vendor = '', label 
 module.exports = {
   isLan, subnets, hostsOf, inSubnet, routeHolds, normalMac, isRandomMac, vendorOf, netbiosQuery, parseNetbios, ptrQuery,
   parsePtr, readName, shortName, kindOf, toNumber, toIp, MAX_HOSTS, servicesQuery, parseRecords, servicesInfo,
-  looksLikeCode, appleModel, SSDP_SEARCH, ssdpLocation, parseUpnp, pageTitle, pageRedirect, displayName,
+  mdnsSaid, parseDhcp, looksLikeCode, appleModel, SSDP_SEARCH, ssdpLocation, parseUpnp, pageTitle, pageRedirect, displayName,
 };

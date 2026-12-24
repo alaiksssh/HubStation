@@ -204,7 +204,7 @@ class Tools {
       this.checked = 0;
       const end = Date.now() + this.wait;
       while (Date.now() < end) {
-        await new Promise((resolve) => { setTimeout(resolve, 250); });
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
         const link = this.link(id);
         if (link) return link;
       }

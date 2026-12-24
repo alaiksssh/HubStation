@@ -10,6 +10,7 @@ const { Log } = require('./log');
 const i18n = require('./i18n');
 const { Tools } = require('./tools');
 const { Network } = require('./network');
+const { Listener } = require('./listen');
 const { Phone } = require('./phone');
 const { Printer } = require('./printer');
 const { resolveTheme, themeColors } = require('../shared/themes.mjs');
@@ -63,13 +64,17 @@ const tools = new Tools({
   ...(process.env.HUBSTATION_LAUNCH_LOG ? { running: async () => new Set() } : {}),
 });
 
+// Names devices say by themselves. A check run hears nothing of the user's network.
+const listener = new Listener({ onHeard: (said) => network.hear(said) });
+
 const network = new Network({
   store: netStore,
   t,
+  ask: (address) => listener.ask(address),
   onChange: () => changed(),
   onNew: (devices) => {
     if (!settings.data.notifyNew || !Notification.isSupported()) return;
-    const names = devices.map((device) => device.label || device.names[0] || device.vendor || device.ip);
+    const names = devices.map((device) => device.label || device.name || device.vendor || device.ip);
     const note = new Notification({
       title: t('notify.newTitle', { count: devices.length }),
       body: names.slice(0, 4).join(', '),
@@ -140,6 +145,7 @@ const phone = new Phone({
     return { language: i18n.language(), theme, accent };
   },
   state: hubState,
+  onMet: (ip, said) => network.hear({ ip, ...said }),
   actions: null, // Set below: the actions use the phone too.
   onChange: () => changed(),
 });
@@ -415,6 +421,7 @@ app.whenReady().then(async () => {
   printer.start();
   // Tailscale is read at once (a local command), so its block is right before the first scan.
   network.refreshTailscale();
+  if (!process.env.HUBSTATION_DATA) listener.start();
   // HUBSTATION_SCAN=off: a check scans only when it asks.
   network.setAuto(netStore.data.autoMinutes ?? 5, { firstIn: process.env.HUBSTATION_SCAN === 'off' ? null : 4000 });
   // A tool that starts or stops changes the tiles: its link file comes or goes.
@@ -432,6 +439,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   quitting = true;
   network.stop();
+  listener.stop();
   printer.stop();
   settings.flush();
   netStore.flush();

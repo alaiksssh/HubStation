@@ -237,3 +237,16 @@ test('a request from the PC\'s own home address came through Tailscale', () => {
   assert.equal(viaOf('::ffff:192.168.0.29', ['192.168.0.29']), 'tailscale');
   assert.equal(viaOf('192.168.0.40', ['192.168.0.29']), 'home');
 });
+
+test('tools the phones used lately are started ahead when the page opens', async () => {
+  const { phone, close } = await setup();
+  try {
+    const asked = [];
+    phone.tools = { serve: async (id) => asked.push(id) };
+    phone.data.served = { filedeck: Date.now() - 1000, clipshelf: Date.now() - 30 * 86400e3 };
+    phone.warmTools();
+    assert.deepEqual(asked, ['filedeck']);
+  } finally {
+    await close();
+  }
+});

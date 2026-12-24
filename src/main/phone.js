@@ -11,6 +11,7 @@ const os = require('node:os');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomBytes, randomInt, createHash, timingSafeEqual } = require('node:crypto');
+const { isLan } = require('./netparts');
 
 const DEFAULT_PORT = 47800;
 const COOKIE = 'hubstation';
@@ -43,6 +44,7 @@ const SCAN_TYPES = { '.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.jpeg': '
 // pretend to be HubStation.
 const DROPPED = ['cookie', 'host', 'x-hub-key', 'x-hub-device', 'x-hub-name', 'x-hub-prefix', 'connection', 'keep-alive'];
 
+const WARM_FOR = 14 * 86400e3; // A tool no phone opened for two weeks is no longer started ahead.
 const PAGE_LIMIT = 1024 * 1024; // A tool's page is a small shell; anything larger is not one.
 // The switcher of tools that HubStation adds to every tool's page (ui/app/switcher.js). Both files
 // come from HubStation's own address, which the tools' page policy ('self') allows.
@@ -130,8 +132,9 @@ class Phone {
    * `state(device)` gives what the phone page shows; `actions` holds what the PC does too;
    * `tools` finds the link of each tool; `onChange` tells the PC page that this access changed.
    */
-  constructor({ settings, tools, state, actions, hello, t, printer = null, onChange = () => {}, listen = null, now = Date.now }) {
-    Object.assign(this, { settings, tools, state, actions, hello, t, printer, onChange, now });
+  constructor({ settings, tools, state, actions, hello, t, printer = null, onChange = () => {}, onMet = () => {}, listen = null, now = Date.now }) {
+    Object.assign(this, { settings, tools, state, actions, hello, t, printer, onChange, onMet, now });
+    this.met = new Map(); // Device id -> what was last said of it to `onMet`.
     this.listen = listen || ((server, port) => new Promise((resolve, reject) => {
       server.once('error', reject);
       // HUBSTATION_PHONE_HOST keeps a check run on this PC only: no port opened to the network.
@@ -302,6 +305,31 @@ class Phone {
     return device;
   }
 
+  /**
+   * Tells the network page which device of the home network a paired phone is: it comes from an address
+   * there, and HubStation knows its kind and the name the user gave it.
+   */
+  meet(req, device) {
+    const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/i, '');
+    if (!isLan(ip) || viaOf(ip, ownAddresses()) !== 'home') return;
+    const model = { iphone: 'iPhone', ipad: 'iPad', android: 'Android' }[device.kind] || '';
+    const key = `${ip} ${device.name} ${model}`;
+    if (this.met.get(device.id) === key || !(device.name || model)) return;
+    this.met.set(device.id, key);
+    this.onMet(ip, { friendly: device.name, sure: Boolean(device.name), model });
+  }
+
+  /**
+   * Starts the tools the phones used lately (WARM_FOR) in the background as soon as HubStation's page opens
+   * on a phone, so that a tap on their tile finds them ready. They quit by themselves when nobody comes.
+   * Only tools that already started that way: an old version would show its window on the PC.
+   */
+  warmTools() {
+    for (const [id, at] of Object.entries(this.data.served || {})) {
+      if (this.now() - at < WARM_FOR) Promise.resolve(this.tools.serve(id)).catch((error) => console.error(`Cannot start ${id}:`, error.message));
+    }
+  }
+
   /** Pairs a phone with the code shown on the PC. Returns its token. */
   pair(code, agent) {
     const before = this.previous && this.now() < this.previous.until ? this.previous.code : '';
@@ -383,6 +411,10 @@ class Phone {
   async relay(req, res, device, id, rest) {
     const wantsPage = (req.method === 'GET' || req.method === 'HEAD') && /text\/html/.test(String(req.headers.accept || ''));
     const link = this.tools.link(id) || await this.tools.serve(id);
+    if (link?.background && this.now() - (this.data.served?.[id] || 0) > SEEN_EVERY) {
+      this.data.served = { ...this.data.served, [id]: this.now() };
+      this.settings.save();
+    }
     // The phone left while the tool was starting.
     if (res.destroyed) return undefined;
     if (!link) {
@@ -539,6 +571,7 @@ class Phone {
       if (reading && parts[0] === 't') return this.redirect(res, '/');
       return this.json(res, 401, { error: this.t('phone.notPaired') });
     }
+    this.meet(req, device);
 
     if (parts[0] === 't' && parts[1]) {
       const id = parts[1];
@@ -557,6 +590,7 @@ class Phone {
       res.write('retry: 3000\n\n');
       const stream = { res, device: device.id };
       this.streams.add(stream);
+      this.warmTools();
       res.on('close', () => this.streams.delete(stream));
       return undefined;
     }

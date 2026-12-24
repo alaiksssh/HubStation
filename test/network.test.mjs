@@ -74,6 +74,41 @@ test('mDNS: the PTR question and an answer with a compressed name', () => {
   assert.equal(parts.parsePtr(Buffer.alloc(3)), '');
 });
 
+test('devices that speak to the whole network: mDNS answers and DHCP requests', () => {
+  const name = (text) => Buffer.concat([...text.split('.').map((label) => Buffer.concat([Buffer.from([Buffer.byteLength(label)]), Buffer.from(label)])), Buffer.from([0])]);
+  const record = (owner, type, data) => {
+    const head = Buffer.alloc(10);
+    head.writeUInt16BE(type, 0);
+    head.writeUInt16BE(1, 2);
+    head.writeUInt16BE(data.length, 8);
+    return Buffer.concat([name(owner), head, data]);
+  };
+  const packet = (flags, records) => Buffer.concat([Buffer.from([0, 0, flags, 0, 0, 0, 0, records.length, 0, 0, 0, 0]), ...records]);
+  const said = [
+    record('_companion-link._tcp.local', 12, name('Phone of Sam._companion-link._tcp.local')),
+    record('Phone of Sam._companion-link._tcp.local', 16, Buffer.from('\x0crpMd=iPad8,1')),
+    record('Phone-of-Sam.local', 1, Buffer.from([192, 168, 0, 33])),
+  ];
+  assert.deepEqual(parts.mdnsSaid(packet(0x84, said), '192.168.0.33'),
+    { name: 'Phone-of-Sam', friendly: 'Phone of Sam', model: 'iPad', services: ['apple'] });
+  // The address of another device names nobody, and a question lists what its sender knows of others.
+  assert.equal(parts.mdnsSaid(packet(0x84, said.slice(2)), '192.168.0.34'), null);
+  assert.equal(parts.mdnsSaid(packet(0, said), '192.168.0.33'), null);
+
+  const dhcp = (options) => {
+    const head = Buffer.alloc(240);
+    head.set([1, 1, 6, 0]);
+    head.set([0xda, 0xa1, 0x19, 0, 0, 1], 28);
+    head.writeUInt32BE(0x63825363, 236);
+    return Buffer.concat([head, ...options.map(([code, text]) => Buffer.concat([Buffer.from([code, text.length]), Buffer.from(text)])), Buffer.from([255])]);
+  };
+  assert.deepEqual(parts.parseDhcp(dhcp([[53, '\x01'], [12, 'Galaxy-S22'], [60, 'android-dhcp-14']])),
+    { mac: 'DA:A1:19:00:00:01', name: 'Galaxy-S22', model: 'Android' });
+  assert.equal(parts.parseDhcp(dhcp([[53, '\x01']])), null);
+  assert.equal(parts.parseDhcp(Buffer.alloc(300)), null);
+  assert.equal(parts.parseDhcp(dhcp([[12, 'cut']]).subarray(0, 243))?.name ?? '', 'c'.slice(0, 1));
+});
+
 test('kinds: from the network role, then names and maker', () => {
   assert.equal(parts.kindOf({ self: true }), 'desktop');
   assert.equal(parts.kindOf({ gateway: true }), 'router');
@@ -291,4 +326,25 @@ test('the home address carried by Tailscale: routes, state, and asking only this
   tail = { installed: false, running: false, peers: [], self: null, advertised: [] };
   await network.refreshTailscale();
   assert.equal(network.homeShare('192.168.0.40'), 'missing');
+});
+
+test('names heard between the scans: kept for a device not found yet, then across scans', async () => {
+  const mac = 'DA:A1:19:00:00:01';
+  const { network, store } = fakeNetwork(() => [['192.168.0.40', mac]]);
+  network.hear({ mac, name: 'Galaxy-S22', model: 'Android' });
+  await network.scan();
+  const phone = () => network.view().devices.find((d) => d.mac === mac);
+  assert.equal(phone().name, 'Galaxy-S22');
+  assert.equal(phone().model, 'Android');
+  await network.scan();
+  assert.equal(phone().name, 'Galaxy-S22', 'a silent scan keeps the name heard');
+  const { saves } = store;
+  network.hear({ mac, name: 'Galaxy-S22' });
+  assert.equal(store.saves, saves, 'the same name again changes nothing');
+  // By address: what the device calls itself, then the name the user typed for the paired phone.
+  network.hear({ ip: '192.168.0.40', friendly: 'Sam' });
+  network.hear({ ip: '192.168.0.40', friendly: 'Other' });
+  assert.equal(phone().name, 'Sam');
+  network.hear({ ip: '192.168.0.40', friendly: 'My phone', sure: true });
+  assert.equal(phone().name, 'My phone');
 });
